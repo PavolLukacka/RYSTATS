@@ -1,0 +1,16 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NestStats2", "NestStats2\NestStats2.csproj", "{7D8A51BD-9F84-48B2-B326-9AF50A45A4FD}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{7D8A51BD-9F84-48B2-B326-9AF50A45A4FD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7D8A51BD-9F84-48B2-B326-9AF50A45A4FD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7D8A51BD-9F84-48B2-B326-9AF50A45A4FD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7D8A51BD-9F84-48B2-B326-9AF50A45A4FD}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

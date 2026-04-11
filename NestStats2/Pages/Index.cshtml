@@ -1,0 +1,756 @@
+@page
+@model NestStats2.Pages.IndexModel
+@using System.Globalization
+@using System.Linq
+@{
+    ViewData["Title"] = "NestStats Dashboard";
+
+    var dashboard = Model.Dashboard;
+    var batterySoc = Math.Clamp(dashboard.LatestBatterySoC, 0, 100);
+    var energyScore = Math.Clamp(dashboard.EnergyScore, 0, 100);
+    var recentHistory = dashboard.History.Reverse().Take(12).ToArray();
+    var referenceDay = dashboard.SelectedDay ?? dashboard.RangeEndLocal.Date;
+    var topTariff = dashboard.TariffBenchmarks.OrderByDescending(x => x.AnnualAvoidedCostEur).FirstOrDefault();
+    var currency = CultureInfo.GetCultureInfo("sk-SK");
+}
+
+@section Head {
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+}
+
+<div class="app-shell">
+    <aside class="side-rail">
+        <div class="brand-lockup">
+            <span class="brand-lockup__eyebrow">FVE Control</span>
+            <strong class="brand-lockup__name">NestStats</strong>
+            <span class="brand-lockup__meta">Energetický dashboard pre fotovoltiku</span>
+        </div>
+
+        <nav class="side-nav" aria-label="Sekcie dashboardu">
+            <a href="#overview">Prehľad</a>
+            <a href="#trends">Trendy</a>
+            <a href="#flow">Tok energie</a>
+            <a href="#battery">Batéria a TUV</a>
+            <a href="#history">História</a>
+            <a href="#insights">Odporúčania</a>
+        </nav>
+
+        <div class="side-rail__footer">
+            <span class="side-rail__label">Posledná synchronizácia</span>
+            <strong>@Model.LastSyncLabel</strong>
+            <span class="side-rail__muted">Rozsah: @Model.RangeLabel</span>
+        </div>
+    </aside>
+
+    <div class="workspace">
+        <header class="workspace-header">
+            <div>
+                <span class="section-eyebrow">Operačný prehľad</span>
+                <h1>@dashboard.SystemName</h1>
+                <p>@dashboard.SystemAddress</p>
+            </div>
+
+            <div class="status-pill-row">
+                @foreach (var pill in dashboard.StatusPills)
+                {
+                    <span class="status-pill status-pill--@pill.Tone">
+                        <span>@pill.Label</span>
+                        <strong>@pill.Value</strong>
+                    </span>
+                }
+            </div>
+        </header>
+
+        @if (!ViewData.ModelState.IsValid)
+        {
+            <div class="message-strip message-strip--error">
+                <strong>Nepodarilo sa načítať dashboard.</strong>
+                <span>Skontroluj prístup do Supabase alebo konzolu aplikácie.</span>
+            </div>
+        }
+
+        @if (!Model.HasSystem)
+        {
+            <section class="empty-state">
+                <span class="section-eyebrow">Bez dát</span>
+                <h2>V Supabase sa nenašiel žiadny systém.</h2>
+                <p>Najprv doplň tabuľku `SYSTEM` alebo nastav správne prihlasovacie údaje pre zdroj dát.</p>
+            </section>
+        }
+        else
+        {
+            <div class="timeline-nav">
+                <a class="button button--ghost" href="@Url.Page("/Index", null, new { SnNumber = dashboard.SelectedSnNumber, Day = referenceDay.AddDays(-1).ToString("yyyy-MM-dd"), HoursBack = dashboard.HoursBack })">Pred den</a>
+                <a class="button button--ghost" href="@Url.Page("/Index", null, new { SnNumber = dashboard.SelectedSnNumber, Day = DateTime.Today.ToString("yyyy-MM-dd"), HoursBack = dashboard.HoursBack })">Dnes</a>
+                <a class="button button--ghost" href="@Url.Page("/Index", null, new { SnNumber = dashboard.SelectedSnNumber, Day = referenceDay.AddDays(1).ToString("yyyy-MM-dd"), HoursBack = dashboard.HoursBack })">Dalsi den</a>
+                <span class="timeline-nav__label">@referenceDay.ToString("dd.MM.yyyy")</span>
+            </div>
+
+            <form method="get" class="control-bar">
+                <div class="field">
+                    <label for="SnNumber">Systém</label>
+                    <select id="SnNumber" name="SnNumber">
+                        @foreach (var system in dashboard.Systems)
+                        {
+                            <option value="@system.sn_number" selected="@(system.sn_number == dashboard.SelectedSnNumber ? "selected" : null)">
+                                @system.system_name (@system.sn_number)
+                            </option>
+                        }
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="Day">Deň</label>
+                    <input id="Day" name="Day" type="date" value="@Model.SelectedDayValue" />
+                </div>
+
+                <div class="field">
+                    <label for="HoursBack">Rozsah</label>
+                    <select id="HoursBack" name="HoursBack">
+                        @foreach (var option in new[] { 6, 12, 24, 48, 72, 168 })
+                        {
+                            <option value="@option" selected="@(option == dashboard.HoursBack ? "selected" : null)">
+                                @option h
+                            </option>
+                        }
+                    </select>
+                </div>
+
+                <button type="submit" class="button button--primary">Aktualizovať dashboard</button>
+            </form>
+
+            <section class="quick-strip" aria-label="Fast KPI overview">
+                <article class="quick-card">
+                    <span>Full-load hours</span>
+                    <strong>@dashboard.FullLoadHoursToday.ToString("0.00") h</strong>
+                    <small>Specific yield @dashboard.SpecificYieldToday.ToString("0.00") kWh/kWp</small>
+                </article>
+                <article class="quick-card">
+                    <span>Peak PV</span>
+                    <strong>@dashboard.PeakPvKw.ToString("0.00") kW</strong>
+                    <small>Saturacia @dashboard.PvSaturationPct.ToString("0.0") %</small>
+                </article>
+                <article class="quick-card">
+                    <span>Peak load</span>
+                    <strong>@dashboard.PeakConsumptionKw.ToString("0.00") kW</strong>
+                    <small>Baseload @dashboard.BaseLoadKw.ToString("0.00") kW</small>
+                </article>
+                <article class="quick-card">
+                    <span>Battery cycles</span>
+                    <strong>@dashboard.BatteryCycleToday.ToString("0.00") cyc</strong>
+                    <small>Throughput @dashboard.BatteryThroughputTodayKwh.ToString("0.0") kWh</small>
+                </article>
+                <article class="quick-card">
+                    <span>Projected export</span>
+                    <strong>@dashboard.ProjectedAnnualExportKwh.ToString("0.0") kWh</strong>
+                    <small>Mesacne @dashboard.ProjectedMonthlyExportKwh.ToString("0.0") kWh</small>
+                </article>
+                <article class="quick-card quick-card--accent">
+                    <span>Best tariff outlook</span>
+                    <strong>@(topTariff?.AnnualAvoidedCostEur.ToString("C0", currency) ?? "-")</strong>
+                    <small>@(topTariff?.ProviderName ?? "Benchmark") / rok</small>
+                </article>
+            </section>
+
+            <section class="hero-grid" id="overview">
+                <article class="panel panel--score">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Energy score</span>
+                            <h2>Aktuálna kvalita prevádzky</h2>
+                        </div>
+                    </div>
+
+                    <div class="score-ring" style="--score:@energyScore;">
+                        <div class="score-ring__inner">
+                            <strong>@energyScore.ToString("0")</strong>
+                            <span>/ 100</span>
+                        </div>
+                    </div>
+
+                    <dl class="metric-list metric-list--compact">
+                        <div>
+                            <dt>Sebestačnosť</dt>
+                            <dd>@dashboard.SelfSufficiencyPct.ToString("0.0") %</dd>
+                        </div>
+                        <div>
+                            <dt>Vlastná spotreba</dt>
+                            <dd>@dashboard.SelfConsumptionPct.ToString("0.0") %</dd>
+                        </div>
+                        <div>
+                            <dt>Závislosť od siete</dt>
+                            <dd>@dashboard.GridDependencyPct.ToString("0.0") %</dd>
+                        </div>
+                        <div>
+                            <dt>Čerstvosť dát</dt>
+                            <dd>@dashboard.DataFreshnessMinutes.ToString("0.0") min</dd>
+                        </div>
+                    </dl>
+                </article>
+
+                <article class="panel panel--overview">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Dnešný energetický mix</span>
+                            <h2>Kľúčové KPI</h2>
+                        </div>
+                        <span class="panel-meta">@Model.RangeLabel</span>
+                    </div>
+
+                    <div class="kpi-grid">
+                        <div class="kpi-card">
+                            <span>FV výroba</span>
+                            <strong>@dashboard.TodayPv.ToString("0.0") kWh</strong>
+                            <small>Priemer výkonu @dashboard.AveragePvKw.ToString("0.00") kW</small>
+                        </div>
+                        <div class="kpi-card">
+                            <span>Spotreba objektu</span>
+                            <strong>@dashboard.TodayConsumption.ToString("0.0") kWh</strong>
+                            <small>Aktuálne @dashboard.LatestConsumptionKw.ToString("0.00") kW</small>
+                        </div>
+                        <div class="kpi-card">
+                            <span>Import zo siete</span>
+                            <strong>@dashboard.TodayImport.ToString("0.0") kWh</strong>
+                            <small>Export @dashboard.TodayExport.ToString("0.0") kWh</small>
+                        </div>
+                        <div class="kpi-card">
+                            <span>Batéria</span>
+                            <strong>@dashboard.LatestBatterySoC.ToString("0") %</strong>
+                            <small>SOH @((dashboard.LatestBattery?.soh ?? 0).ToString("0")) %</small>
+                        </div>
+                        <div class="kpi-card">
+                            <span>WattRouter energia</span>
+                            <strong>@dashboard.TotalWattEnergyKwh.ToString("0.0") kWh</strong>
+                            <small>Špička @dashboard.MaxWattKw.ToString("0.00") kW</small>
+                        </div>
+                        <div class="kpi-card">
+                            <span>Autonómia batérie</span>
+                            <strong>@dashboard.BatteryAutonomyHours.ToString("0.0") h</strong>
+                            <small>Odvodené z aktuálnej spotreby</small>
+                        </div>
+                    </div>
+                </article>
+
+                <article class="panel panel--live">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Live snapshot</span>
+                            <h2>Okamžitý stav systému</h2>
+                        </div>
+                        <span class="panel-meta" id="live-updated-at">@Model.LastSyncLabel</span>
+                    </div>
+
+                    <div class="live-metrics live-metrics--dense">
+                        <div>
+                            <span>PV pole</span>
+                            <strong id="live-pv">@dashboard.LatestPvKw.ToString("0.00") kW</strong>
+                        </div>
+                        <div>
+                            <span>Menic</span>
+                            <strong id="live-inverter">@dashboard.LatestInverterKw.ToString("0.00") kW</strong>
+                        </div>
+                        <div>
+                            <span>Domácnosť</span>
+                            <strong id="live-consumption">@dashboard.LatestConsumptionKw.ToString("0.00") kW</strong>
+                        </div>
+                        <div>
+                            <span>Sieť</span>
+                            <strong id="live-grid">@dashboard.LatestGridKw.ToString("0.00") kW</strong>
+                        </div>
+                        <div>
+                            <span>Batéria</span>
+                            <strong id="live-battery">@dashboard.LatestBatteryKw.ToString("0.00") kW</strong>
+                        </div>
+                        <div>
+                            <span>WattRouter</span>
+                            <strong id="live-watt">@dashboard.LatestWattKw.ToString("0.00") kW</strong>
+                        </div>
+                    </div>
+
+                    <div class="progress-stack">
+                        <div class="progress-item">
+                            <div class="progress-item__meta">
+                                <span>Batéria SOC</span>
+                                <strong id="live-soc">@batterySoc.ToString("0") %</strong>
+                            </div>
+                            <div class="progress-bar">
+                                <span id="live-soc-bar" style="width:@batterySoc%;"></span>
+                            </div>
+                        </div>
+
+                        <div class="progress-item">
+                            <div class="progress-item__meta">
+                                <span>PV saturacia</span>
+                                <strong id="live-pv-saturation">@dashboard.CurrentPvSaturationPct.ToString("0.0") %</strong>
+                            </div>
+                            <div class="progress-bar progress-bar--solar">
+                                <span id="live-pv-bar" style="width:@dashboard.CurrentPvSaturationPct.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)%;"></span>
+                            </div>
+                        </div>
+
+                        <div class="progress-item">
+                            <div class="progress-item__meta">
+                                <span>Využitie WattRoutera</span>
+                                <strong id="live-watt-util">@dashboard.CurrentWattUtilizationPct.ToString("0.0") %</strong>
+                            </div>
+                            <div class="progress-bar progress-bar--warm">
+                                <span id="live-watt-bar" style="width:@dashboard.CurrentWattUtilizationPct.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)%;"></span>
+                            </div>
+                        </div>
+
+                        <div class="progress-item">
+                            <div class="progress-item__meta">
+                                <span>Priemer SSR zatazenia</span>
+                                <strong id="live-relay-average">@dashboard.CurrentRelayAverageLoadPct.ToString("0.0") %</strong>
+                            </div>
+                            <div class="progress-bar progress-bar--relay">
+                                <span id="live-relay-bar" style="width:@dashboard.CurrentRelayAverageLoadPct.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)%;"></span>
+                            </div>
+                        </div>
+                    </div>
+                </article>
+            </section>
+
+            <section class="content-grid content-grid--wide" id="trends">
+                <article class="panel panel--chart">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Trendová os</span>
+                            <h2>Výkon a toky v čase</h2>
+                        </div>
+
+                        <div class="button-row">
+                            <button type="button" class="button button--ghost is-active" data-chart-view="balance">Energia</button>
+                            <button type="button" class="button button--ghost" data-chart-view="hardware">Hardvér</button>
+                            <button type="button" class="button button--ghost" data-chart-view="quality">Kvalita</button>
+                        </div>
+                    </div>
+
+                    <div class="chart-canvas-wrap">
+                        <canvas id="overviewChart"></canvas>
+                    </div>
+                </article>
+
+                <article class="panel panel--chart">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Denná história</span>
+                            <h2>Energia za dni</h2>
+                        </div>
+
+                        <div class="button-row">
+                            <button type="button" class="button button--ghost is-active" data-history-window="7">7 dní</button>
+                            <button type="button" class="button button--ghost" data-history-window="30">30 dní</button>
+                            <button type="button" class="button button--ghost" data-history-window="90">90 dní</button>
+                            <button type="button" class="button button--ghost" data-history-window="all">Všetko</button>
+                        </div>
+                    </div>
+
+                    <div class="chart-canvas-wrap">
+                        <canvas id="historyChart"></canvas>
+                    </div>
+                </article>
+            </section>
+
+            <section class="content-grid content-grid--split" id="analysis">
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Power analysis</span>
+                            <h2>Rozdelenie energie</h2>
+                        </div>
+                    </div>
+
+                    <div class="breakdown-stack">
+                        @foreach (var breakdown in dashboard.EnergyBreakdowns)
+                        {
+                            <article class="breakdown-card">
+                                <div class="breakdown-card__head">
+                                    <h3>@breakdown.Title</h3>
+                                    <strong>@breakdown.TotalKwh.ToString("0.0") kWh</strong>
+                                </div>
+                                <div class="energy-bar">
+                                    @foreach (var segment in breakdown.Segments)
+                                    {
+                                        var width = breakdown.TotalKwh > 0 ? segment.ValueKwh / breakdown.TotalKwh * 100 : 0;
+                                        <span class="energy-bar__segment energy-bar__segment--@segment.Tone" style="width:@width.ToString("0.##", CultureInfo.InvariantCulture)%"></span>
+                                    }
+                                </div>
+                                <div class="energy-legend">
+                                    @foreach (var segment in breakdown.Segments)
+                                    {
+                                        <div class="energy-legend__item">
+                                            <span class="energy-dot energy-dot--@segment.Tone"></span>
+                                            <span>@segment.Label</span>
+                                            <strong>@segment.ValueKwh.ToString("0.0") kWh</strong>
+                                        </div>
+                                    }
+                                </div>
+                            </article>
+                        }
+                    </div>
+                </article>
+
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Operacne KPI</span>
+                            <h2>Load, peaky a profil systemu</h2>
+                        </div>
+                    </div>
+
+                    <div class="stat-grid">
+                        <div class="stat-card"><span>Instalovane PV</span><strong>@dashboard.InstalledPvKw.ToString("0.0") kWp</strong><small>Profil @dashboard.SystemProfile.Label</small></div>
+                        <div class="stat-card"><span>Kapacita baterie</span><strong>@dashboard.BatteryCapacityKwh.ToString("0.00") kWh</strong><small>Roundtrip proxy @dashboard.BatteryRoundtripProxyPct.ToString("0.0") %</small></div>
+                        <div class="stat-card"><span>Baseload</span><strong>@dashboard.BaseLoadKw.ToString("0.00") kW</strong><small>Minima spotreby v rozsahu</small></div>
+                        <div class="stat-card"><span>Peak import</span><strong>@dashboard.PeakImportKw.ToString("0.00") kW</strong><small>Peak export @dashboard.PeakExportKw.ToString("0.00") kW</small></div>
+                        <div class="stat-card"><span>Battery throughput</span><strong>@dashboard.BatteryThroughputTodayKwh.ToString("0.0") kWh</strong><small>Autonomia @dashboard.BatteryAutonomyHours.ToString("0.0") h</small></div>
+                        <div class="stat-card"><span>Projected annual self-supply</span><strong>@dashboard.ProjectedAnnualSelfSufficiencyKwh.ToString("0.0") kWh</strong><small>Mesacne @dashboard.ProjectedMonthlySelfSufficiencyKwh.ToString("0.0") kWh</small></div>
+                    </div>
+                </article>
+            </section>
+
+            <section class="content-grid content-grid--split" id="flow">
+                <article class="panel panel--flow">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Live flow</span>
+                            <h2>Tok energie cez menic</h2>
+                        </div>
+                        <span class="panel-meta">@dashboard.SystemProfile.Label</span>
+                    </div>
+
+                    <div class="flow-graph flow-graph--inverter" id="flow-graph">
+                        <div class="flow-link flow-link--pv-inverter" id="flow-link-pv-inverter"></div>
+                        <div class="flow-link flow-link--battery-inverter" id="flow-link-battery-inverter"></div>
+                        <div class="flow-link flow-link--inverter-home" id="flow-link-inverter-home"></div>
+                        <div class="flow-link flow-link--inverter-grid" id="flow-link-inverter-grid"></div>
+                        <div class="flow-link flow-link--inverter-watt" id="flow-link-inverter-watt"></div>
+
+                        <div class="flow-node flow-node--pv" data-tone="solar">
+                            <span class="flow-node__label">PV pole</span>
+                            <strong id="flow-pv-kw">@dashboard.LatestPvKw.ToString("0.00") kW</strong>
+                            <span id="flow-pv-note">@dashboard.CurrentPvSaturationPct.ToString("0.0") % z @dashboard.InstalledPvKw.ToString("0.0") kWp</span>
+                            <div class="flow-meter">
+                                <span id="flow-pv-fill" style="width:@dashboard.CurrentPvSaturationPct.ToString("0.0", CultureInfo.InvariantCulture)%"></span>
+                            </div>
+                        </div>
+
+                        <div class="flow-node flow-node--battery" data-tone="battery">
+                            <span class="flow-node__label">Bateria</span>
+                            <strong id="flow-battery-kw">@dashboard.LatestBatteryKw.ToString("0.00") kW</strong>
+                            <span id="flow-battery-note">@dashboard.LatestBatterySoC.ToString("0") % SOC</span>
+                            <div class="flow-meter flow-meter--battery">
+                                <span id="flow-battery-fill" style="width:@batterySoc.ToString("0.0", CultureInfo.InvariantCulture)%"></span>
+                            </div>
+                        </div>
+
+                        <div class="flow-node flow-node--inverter" data-tone="home">
+                            <span class="flow-node__label">Menic</span>
+                            <strong id="flow-inverter-kw">@dashboard.LatestInverterKw.ToString("0.00") kW</strong>
+                            <span id="flow-inverter-note">AC uzol systemu</span>
+                        </div>
+
+                        <div class="flow-node flow-node--home" data-tone="home">
+                            <span class="flow-node__label">Domacnost</span>
+                            <strong id="flow-home-kw">@dashboard.LatestConsumptionKw.ToString("0.00") kW</strong>
+                            <span>Okamzity odber domu</span>
+                        </div>
+
+                        <div class="flow-node flow-node--grid" data-tone="grid">
+                            <span class="flow-node__label">Distribucna siet</span>
+                            <strong id="flow-grid-kw">@dashboard.LatestGridKw.ToString("0.00") kW</strong>
+                            <span id="flow-grid-note">Tok podla PCC</span>
+                        </div>
+
+                        <div class="flow-node flow-node--watt" data-tone="water">
+                            <span class="flow-node__label">WattRouter</span>
+                            <strong id="flow-watt-kw">@dashboard.LatestWattKw.ToString("0.00") kW</strong>
+                            <span id="flow-watt-note">@dashboard.CurrentWattUtilizationPct.ToString("0.0") % vytazenie</span>
+                            <div class="flow-meter flow-meter--warm">
+                                <span id="flow-watt-fill" style="width:@dashboard.CurrentWattUtilizationPct.ToString("0.0", CultureInfo.InvariantCulture)%"></span>
+                            </div>
+                        </div>
+                    </div>
+                </article>
+
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Operation snapshot</span>
+                            <h2>Komponenty a stav systemu</h2>
+                        </div>
+                    </div>
+
+                    <div class="stat-grid stat-grid--compact">
+                        <div class="stat-card"><span>PV saturacia live</span><strong>@dashboard.CurrentPvSaturationPct.ToString("0.0") %</strong><small>@dashboard.LatestPvKw.ToString("0.00") / @dashboard.InstalledPvKw.ToString("0.0") kW</small></div>
+                        <div class="stat-card"><span>Watt util live</span><strong>@dashboard.CurrentWattUtilizationPct.ToString("0.0") %</strong><small>@dashboard.LatestWattKw.ToString("0.00") / @dashboard.WattMaxKw.ToString("0.0") kW</small></div>
+                        <div class="stat-card"><span>SSR priemer</span><strong>@dashboard.CurrentRelayAverageLoadPct.ToString("0.0") %</strong><small>@dashboard.RelayStates.Count(x => x.IsOn) kanaly aktivne</small></div>
+                        <div class="stat-card"><span>Live freshness</span><strong>@dashboard.DataFreshnessMinutes.ToString("0.0") min</strong><small>Posledna telemetria</small></div>
+                    </div>
+
+                    <div class="device-list">
+                        @foreach (var device in dashboard.DeviceStates)
+                        {
+                            <article class="device-card device-card--@device.Tone">
+                                <div>
+                                    <h3>@device.Name</h3>
+                                    <p>@device.Detail</p>
+                                </div>
+                                <strong>@device.Value</strong>
+                            </article>
+                        }
+                    </div>
+                </article>
+            </section>
+
+            <section class="content-grid content-grid--split" id="battery">
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Storage</span>
+                            <h2>Bateria a akumulacia energie</h2>
+                        </div>
+                    </div>
+
+                    <div class="battery-layout">
+                        <div class="battery-tank">
+                            <span class="battery-tank__cap"></span>
+                            <div class="battery-tank__shell">
+                                <span class="battery-tank__fill" style="height:@batterySoc%;"></span>
+                            </div>
+                            <strong>@batterySoc.ToString("0") %</strong>
+                        </div>
+
+                        <dl class="metric-list">
+                            <div>
+                                <dt>Vykon baterie</dt>
+                                <dd>@dashboard.LatestBatteryKw.ToString("0.00") kW</dd>
+                            </div>
+                            <div>
+                                <dt>Teplota</dt>
+                                <dd>@dashboard.LatestBatteryTempC.ToString("0.0") C</dd>
+                            </div>
+                            <div>
+                                <dt>Dnes nabijanie</dt>
+                                <dd>@dashboard.TodayBatteryCharge.ToString("0.0") kWh</dd>
+                            </div>
+                            <div>
+                                <dt>Dnes vybijanie</dt>
+                                <dd>@dashboard.TodayBatteryDischarge.ToString("0.0") kWh</dd>
+                            </div>
+                            <div>
+                                <dt>Autonomia</dt>
+                                <dd>@dashboard.BatteryAutonomyHours.ToString("0.0") h</dd>
+                            </div>
+                            <div>
+                                <dt>Roundtrip proxy</dt>
+                                <dd>@dashboard.BatteryRoundtripProxyPct.ToString("0.0") %</dd>
+                            </div>
+                            <div>
+                                <dt>Cycles today</dt>
+                                <dd>@dashboard.BatteryCycleToday.ToString("0.00")</dd>
+                            </div>
+                            <div>
+                                <dt>SOH</dt>
+                                <dd>@((dashboard.LatestBattery?.soh ?? 0).ToString("0")) %</dd>
+                            </div>
+                        </dl>
+                    </div>
+                </article>
+
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Flexible load</span>
+                            <h2>WattRouter a SSR kanaly</h2>
+                        </div>
+                    </div>
+
+                    <div class="watt-summary">
+                        <div class="watt-summary__top">
+                            <div>
+                                <span>Priemer za rozsah</span>
+                                <strong>@dashboard.AvgWattKw.ToString("0.00") kW</strong>
+                            </div>
+                            <div>
+                                <span>Peak odklon</span>
+                                <strong>@dashboard.MaxWattKw.ToString("0.00") kW</strong>
+                            </div>
+                            <div>
+                                <span>Cas s aktivnym SSR</span>
+                                <strong>@dashboard.RelayOnPercentage.ToString("0.0") %</strong>
+                            </div>
+                        </div>
+
+                        <div class="relay-grid relay-grid--detail" id="relay-grid-live">
+                            @foreach (var relay in dashboard.RelayStates)
+                            {
+                                <article class="relay-chip @(relay.IsOn ? "is-on" : null)">
+                                    <span>@relay.Name</span>
+                                    <strong>@relay.PowerKw.ToString("0.00") kW</strong>
+                                    <small>@relay.Detail</small>
+                                    <div class="relay-chip__track">
+                                        <span style="width:@relay.LoadPercentage.ToString("0.0", CultureInfo.InvariantCulture)%"></span>
+                                    </div>
+                                    <em>@relay.LoadPercentage.ToString("0.0") % @(relay.Mode == "variable" ? "modulacia" : "stav")</em>
+                                </article>
+                            }
+                        </div>
+                    </div>
+                </article>
+            </section>
+
+            <section class="content-grid content-grid--split" id="economics">
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Tariff benchmark</span>
+                            <h2>Odhad uspor pri dodavateloch</h2>
+                        </div>
+                    </div>
+
+                    <div class="tariff-grid">
+                        @foreach (var tariff in dashboard.TariffBenchmarks)
+                        {
+                            <article class="tariff-card">
+                                <div class="tariff-card__head">
+                                    <h3>@tariff.ProviderName</h3>
+                                    <strong>@tariff.ImportRateEurPerKwh.ToString("C3", currency) / kWh</strong>
+                                </div>
+                                <p>@tariff.Notes</p>
+                                <dl class="tariff-metrics">
+                                    <div><dt>Dnes</dt><dd>@tariff.DailyAvoidedCostEur.ToString("C2", currency)</dd></div>
+                                    <div><dt>Mesiac</dt><dd>@tariff.MonthlyAvoidedCostEur.ToString("C2", currency)</dd></div>
+                                    <div><dt>Rok</dt><dd>@tariff.AnnualAvoidedCostEur.ToString("C2", currency)</dd></div>
+                                    <div><dt>Lifetime</dt><dd>@tariff.LifetimeAvoidedCostEur.ToString("C0", currency)</dd></div>
+                                </dl>
+                                <a class="panel-meta" href="@tariff.SourceUrl" target="_blank" rel="noreferrer">@tariff.SourceLabel • @tariff.EffectiveDate</a>
+                            </article>
+                        }
+                    </div>
+                </article>
+
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Export benchmark</span>
+                            <h2>Predaj prebytkov a outlook</h2>
+                        </div>
+                    </div>
+
+                    <div class="economy-highlight">
+                        <div class="economy-highlight__hero">
+                            <span>@dashboard.ExportRevenue.Label</span>
+                            <strong>@dashboard.ExportRevenue.RateEurPerKwh.ToString("C3", currency) / kWh</strong>
+                            <small>@dashboard.ExportRevenue.EffectiveDate</small>
+                        </div>
+                        <div class="economy-kpi-grid">
+                            <div><span>Dnes</span><strong>@dashboard.ExportRevenue.DailyRevenueEur.ToString("C2", currency)</strong></div>
+                            <div><span>Mesiac</span><strong>@dashboard.ExportRevenue.MonthlyRevenueEur.ToString("C2", currency)</strong></div>
+                            <div><span>Rok</span><strong>@dashboard.ExportRevenue.AnnualRevenueEur.ToString("C2", currency)</strong></div>
+                            <div><span>Lifetime</span><strong>@dashboard.ExportRevenue.LifetimeRevenueEur.ToString("C0", currency)</strong></div>
+                        </div>
+                        <p>@dashboard.ExportRevenue.Notes</p>
+                    </div>
+                </article>
+            </section>
+
+            <section class="content-grid content-grid--split" id="environment">
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Environmental & economic benefits</span>
+                            <h2>Dlhodobe efekty systemu</h2>
+                        </div>
+                    </div>
+
+                    <div class="benefit-grid">
+                        <div class="benefit-card"><span>Uspora CO2</span><strong>@dashboard.EnvironmentalBenefits.Co2SavedTons.ToString("0.00") t</strong><small>Zivotny benchmark zo solarnej vyroby</small></div>
+                        <div class="benefit-card"><span>Usetrene uhlie</span><strong>@dashboard.EnvironmentalBenefits.CoalSavedTons.ToString("0.00") t</strong><small>Orientacny ekvivalent</small></div>
+                        <div class="benefit-card"><span>Stromy</span><strong>@dashboard.EnvironmentalBenefits.TreesEquivalent.ToString("0")</strong><small>Rocny CO2 ekvivalent</small></div>
+                        <div class="benefit-card"><span>Ekonomicky yield</span><strong>@dashboard.EnvironmentalBenefits.LifetimeYieldEur.ToString("C0", currency)</strong><small>@dashboard.EnvironmentalBenefits.AnnualYieldEur.ToString("C0", currency) / rok</small></div>
+                    </div>
+                </article>
+
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Lifetime counters</span>
+                            <h2>Kumulativna energetika</h2>
+                        </div>
+                    </div>
+
+                    <div class="stat-grid">
+                        <div class="stat-card"><span>Lifetime PV</span><strong>@dashboard.LifetimePv.ToString("0.0") kWh</strong><small>Self-use @dashboard.LifetimeSelfUseKwh.ToString("0.0") kWh</small></div>
+                        <div class="stat-card"><span>Lifetime spotreba</span><strong>@dashboard.LifetimeConsumption.ToString("0.0") kWh</strong><small>Lokalne pokrytie @dashboard.LifetimeSelfSufficiencyKwh.ToString("0.0") kWh</small></div>
+                        <div class="stat-card"><span>Lifetime import</span><strong>@dashboard.LifetimeImport.ToString("0.0") kWh</strong><small>Export @dashboard.LifetimeExport.ToString("0.0") kWh</small></div>
+                        <div class="stat-card"><span>Battery charge/discharge</span><strong>@dashboard.LifetimeBatteryCharge.ToString("0.0") / @dashboard.LifetimeBatteryDischarge.ToString("0.0") kWh</strong><small>Proxy @dashboard.BatteryRoundtripProxyPct.ToString("0.0") %</small></div>
+                    </div>
+                </article>
+            </section>
+
+            <section class="content-grid content-grid--split" id="history">
+                <article class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Denné výsledky</span>
+                            <h2>Posledné dni</h2>
+                        </div>
+                    </div>
+
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Dátum</th>
+                                    <th>PV</th>
+                                    <th>Spotreba</th>
+                                    <th>Import</th>
+                                    <th>Export</th>
+                                    <th>Self-use</th>
+                                    <th>Sebestačnosť</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var item in recentHistory)
+                                {
+                                    <tr>
+                                        <td>@item.Date</td>
+                                        <td>@item.Pv.ToString("0.0") kWh</td>
+                                        <td>@item.Consumption.ToString("0.0") kWh</td>
+                                        <td>@item.Import.ToString("0.0") kWh</td>
+                                        <td>@item.Export.ToString("0.0") kWh</td>
+                                        <td>@item.SelfUsePct.ToString("0.0") %</td>
+                                        <td>@item.SelfSufficiencyPct.ToString("0.0") %</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </article>
+
+                <article class="panel" id="insights">
+                    <div class="panel-head">
+                        <div>
+                            <span class="section-eyebrow">Odporúčania</span>
+                            <h2>Automatické insighty</h2>
+                        </div>
+                    </div>
+
+                    <div class="insight-list">
+                        @foreach (var insight in dashboard.Insights)
+                        {
+                            <article class="insight-card insight-card--@insight.Tone">
+                                <h3>@insight.Title</h3>
+                                <p>@insight.Description</p>
+                            </article>
+                        }
+                    </div>
+                </article>
+            </section>
+
+            <script id="dashboard-bootstrap" type="application/json">@Html.Raw(Model.DashboardJson)</script>
+        }
+    </div>
+</div>
